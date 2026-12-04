@@ -19,7 +19,12 @@ from aiogram.types import (
 )
 from dotenv import load_dotenv
 
-from downloader import download_audio, download_media, search_audio_tracks
+from downloader import (
+    YouTubeDisabledError,
+    download_audio,
+    download_media,
+    search_audio_tracks,
+)
 
 load_dotenv()
 
@@ -39,6 +44,7 @@ BOT_TAG_TEXT = "@ucharbot777bot bilan yuklab olindi"
 
 PAGE_SIZE = 15
 ROW_SIZE = 5
+URL_PATTERN = re.compile(r"https?://\S+", re.IGNORECASE)
 
 logging.basicConfig(level=logging.INFO)
 
@@ -519,8 +525,8 @@ async def cmd_start(message: Message) -> None:
 
     await message.answer(
         "Assalomu alaykum!\n"
-        "• Qo'shiq nomini yozing — 30 tagacha MP3 taklif chiqaraman (har sahifada 15 ta, 3 qator × 5 knopka).\n"
-        "• YouTube, Instagram yoki TikTok video havolasini yuboring — yuklab beraman va video ostida MP3 tinglash tugmasi chiqadi."
+        "• Instagram yoki TikTok video havolasini yuboring — yuklab beraman va video ostida MP3 tinglash tugmasi chiqadi.\n"
+        "• MP3 bilan ishlashingiz mumkin (YouTube vaqtincha o'chirilgan)."
     )
 
 
@@ -548,7 +554,7 @@ async def cb_sub_check(callback: CallbackQuery) -> None:
     except Exception:
         pass
     await callback.message.answer(
-        "✅ A'zolik tasdiqlandi! Endi qo'shiq nomini yozing yoki YouTube / Instagram / TikTok havolasini yuboring."
+        "✅ A'zolik tasdiqlandi! Endi Instagram yoki TikTok havolasini yuboring (YouTube vaqtincha o'chirilgan)."
     )
 
 
@@ -749,7 +755,7 @@ async def handle_page_switch(callback: CallbackQuery) -> None:
 
     _, search_token, page_str = parts
     if search_token not in SEARCH_CACHE:
-        await callback.message.edit_text("Qidiruv eskirgan. Qo'shiq nomini qayta yozing.")
+        await callback.message.edit_text("Qidiruv eskirgan. Havola yoki so'rovni qayta yuboring.")
         return
 
     try:
@@ -784,7 +790,7 @@ async def handle_pick_track(callback: CallbackQuery) -> None:
     track_token = (callback.data or "").split(":", 1)[1]
     track = TRACK_CACHE.get(track_token)
     if not track:
-        await callback.message.answer("Taklif eskirgan. Qaytadan qidiring.")
+        await callback.message.answer("Taklif eskirgan. Qaytadan urinib ko'ring.")
         return
 
     url = track["url"]
@@ -799,6 +805,8 @@ async def handle_pick_track(callback: CallbackQuery) -> None:
             title=audio_name,
             caption=_format_caption(audio_name),
         )
+    except YouTubeDisabledError as e:
+        await callback.message.answer(str(e))
     except Exception as e:
         await callback.message.answer(f"MP3 yuklashda xatolik: {e}")
     finally:
@@ -848,6 +856,8 @@ async def handle_direct_download(callback: CallbackQuery) -> None:
                 title=title,
                 caption=_format_caption(title),
             )
+    except YouTubeDisabledError as e:
+        await callback.message.answer(str(e))
     except Exception as e:
         await callback.message.answer(f"Xatolik: {e}")
     finally:
@@ -911,7 +921,7 @@ async def _handle_admin_state(message: Message) -> bool:
                 parse_mode="HTML",
             )
         except Exception as e:
-            await message.answer(f"Kanal/guruhni ulashda xato: {e}")
+            await message.answer(f"Kanal/guruhni ulashda xatolik: {e}")
         return True
 
     if step == "await_admin_id":
@@ -919,15 +929,16 @@ async def _handle_admin_state(message: Message) -> bool:
         try:
             adm_id = int(raw_id)
         except ValueError:
-            await message.answer("Iltimos, faqat raqamli ID yuboring.")
+            await message.answer("Iltimos, foydalanuvchining raqamli ID sini yuboring.")
             return True
 
         USER_STATES.pop(uid, None)
-        if adm_id not in DB.get("admins", []):
-            DB["admins"].append(adm_id)
+        admins = DB.setdefault("admins", [])
+        if adm_id not in admins:
+            admins.append(adm_id)
             _save_data(DB)
         await message.answer(
-            f"✅ <code>{adm_id}</code> admin qilib tayinlandi.",
+            f"✅ <code>{adm_id}</code> admin qilindi.",
             reply_markup=build_admins_manage_keyboard(),
             parse_mode="HTML",
         )
@@ -957,7 +968,7 @@ async def _handle_admin_state(message: Message) -> bool:
             post_obj["type"] = "text"
             post_obj["text"] = message.text
         else:
-            await message.answer("Bu turdagi xabar qo'llab-quvvatlanmaydi.")
+            await message.answer("Bu xabar turi qo'llab-quvvatlanmaydi. Matn, rasm, video yoki audio yuboring.")
             return True
 
         token = _save_pending_post(post_obj)
@@ -967,7 +978,7 @@ async def _handle_admin_state(message: Message) -> bool:
                 [InlineKeyboardButton(text="🚀 Barchaga yuborish", callback_data=f"post:send:{token}")],
             ]
         )
-        await message.answer("Post tayyor! Tugma qo'shasizmi yoki darhol yuboramizmi?", reply_markup=preview_kb)
+        await message.answer("👀 Post tayyor. Tugma qo'shasizmi yoki barchaga yuboraymi?", reply_markup=preview_kb)
         return True
 
     if step == "await_post_buttons":
@@ -975,30 +986,32 @@ async def _handle_admin_state(message: Message) -> bool:
         USER_STATES.pop(uid, None)
         post_obj = PENDING_POSTS.get(token or "")
         if not post_obj:
-            await message.answer("Post topilmadi, qaytadan boshlang.")
+            await message.answer("Post eskirgan. Qaytadan boshlang.")
             return True
 
         buttons = _parse_post_buttons(message.text or "")
-        post_obj["buttons"] = buttons
+        post_obj["buttons"] = [[b.model_dump() for b in row] for row in buttons]
+        kb = InlineKeyboardMarkup(inline_keyboard=post_obj["buttons"]) if post_obj["buttons"] else None
+
+        await _send_post_to_chat(uid, post_obj)
         send_kb = InlineKeyboardMarkup(
             inline_keyboard=[
                 [InlineKeyboardButton(text="🚀 Barchaga yuborish", callback_data=f"post:send:{token}")]
             ]
         )
         await message.answer(
-            f"✅ {len(buttons)} qator tugma biriktirildi. Endi yuborish tugmasini bosing:",
-            reply_markup=send_kb,
+            "✅ Tugmalar qo'shildi. Yuqoridagi ko'rinishni tasdiqlasangiz, barchaga yuborish tugmasini bosing:",
+            reply_markup=send_kb if kb is not None else send_kb,
         )
         return True
 
     return False
 
 
-@dp.message()
-async def handle_message(message: Message) -> None:
+@dp.message(F.text)
+async def handle_text_message(message: Message) -> None:
     if not message.from_user:
         return
-
     await record_visit_and_notify(message)
 
     if await _handle_admin_state(message):
@@ -1016,41 +1029,42 @@ async def handle_message(message: Message) -> None:
     if not text:
         return
 
-    if text.startswith(("http://", "https://")):
-        if any(host in text.lower() for host in ("instagram.com", "tiktok.com", "vm.tiktok.com", "vt.tiktok.com")):
-            status = await message.answer("⏳ Video yuklanmoqda, biroz kuting...")
-            file_path: str | None = None
-            try:
-                file_path, title = await download_media(text)
-                input_file = FSInputFile(file_path, filename=_safe_filename(title, ".mp4"))
-                await message.answer_video(
-                    input_file,
-                    caption=_format_caption(title),
-                    reply_markup=build_video_result_keyboard(text),
-                )
-            except Exception as e:
-                await message.answer(f"Video yuklashda xatolik: {e}")
-            finally:
-                await _cleanup_message_and_file(status, file_path)
+    url_match = URL_PATTERN.search(text)
+    if url_match:
+        url = url_match.group(0).rstrip(".,!?)")
+        if any(domain in url.lower() for domain in ("youtube.com", "youtu.be", "youtube-nocookie.com")):
+            await message.answer(
+                "YouTube'dan yuklab olish vaqtincha o'chirilgan. Faqat Instagram, TikTok va MP3 ishlaydi."
+            )
             return
-
-        await message.answer("Qaysi formatda yuklaymiz?", reply_markup=build_url_keyboard(text))
+        await message.answer(
+            "Formatni tanlang:",
+            reply_markup=build_url_keyboard(url),
+        )
         return
 
-    status = await message.answer(f"«{text}» bo'yicha MP3 variantlar qidirilmoqda...")
+    status = await message.answer(f"🔎 «{text}» bo'yicha MP3 qidirilmoqda...")
     try:
         items = await search_audio_tracks(text, limit=30)
-        if not items:
-            await status.edit_text("Hech narsa topilmadi. Boshqa nom yozib ko'ring.")
-            return
-
-        search_token = _save_search(text, items)
-        total_pages = math.ceil(len(items) / PAGE_SIZE)
-        kb = build_search_keyboard(search_token, page=0)
-        msg_text = _format_page_text(text, items, page=0, total_pages=total_pages)
-        await status.edit_text(msg_text, reply_markup=kb)
+    except YouTubeDisabledError as e:
+        await _cleanup_message_and_file(status, None)
+        await message.answer(str(e))
+        return
     except Exception as e:
-        await status.edit_text(f"Qidiruvda xatolik: {e}")
+        await _cleanup_message_and_file(status, None)
+        await message.answer(f"Qidiruvda xatolik: {e}")
+        return
+
+    await _cleanup_message_and_file(status, None)
+    if not items:
+        await message.answer("Hech narsa topilmadi. Boshqa so'z bilan urinib ko'ring.")
+        return
+
+    search_token = _save_search(text, items)
+    total_pages = max(1, math.ceil(len(items) / PAGE_SIZE))
+    kb = build_search_keyboard(search_token, page=0)
+    msg_text = _format_page_text(text, items, page=0, total_pages=total_pages)
+    await message.answer(msg_text, reply_markup=kb)
 
 
 async def main() -> None:

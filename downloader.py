@@ -1,3 +1,4 @@
+
 import asyncio
 import os
 import re
@@ -8,6 +9,16 @@ import yt_dlp
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DOWNLOAD_DIR = os.path.join(BASE_DIR, "downloads")
 FFMPEG_PATH = os.path.join(BASE_DIR, "ffmpeg.exe")
+COOKIES_PATH = "/tmp/youtube_cookies.txt"
+
+
+def _get_cookies_file() -> str | None:
+    cookies_data = os.getenv("YT_COOKIES", "").strip()
+    if not cookies_data:
+        return None
+    with open(COOKIES_PATH, "w", encoding="utf-8") as f:
+        f.write(cookies_data)
+    return COOKIES_PATH
 
 
 def _base_opts() -> dict[str, Any]:
@@ -18,8 +29,10 @@ def _base_opts() -> dict[str, Any]:
     }
     if os.path.exists(FFMPEG_PATH):
         opts["ffmpeg_location"] = BASE_DIR
+    cookies_file = _get_cookies_file()
+    if cookies_file:
+        opts["cookiefile"] = cookies_file
     return opts
-
 
 def _clean_title(raw_title: str) -> str:
     title = (raw_title or "Media fayl").strip()

@@ -1069,6 +1069,102 @@ async def handle_text_message(message: Message) -> None:
 
 async def main() -> None:
     await dp.start_polling(bot)
+import asyncio
+import os
+import uuid
+from pathlib import Path
+import yt_dlp
+from aiogram import F, Router
+from aiogram.types import CallbackQuery, FSInputFile
+
+router = Router()
+
+TEMP_DIR = Path("temp_media")
+TEMP_DIR.mkdir(exist_ok=True)
+
+# Vaqtinchalik kesh: callback_data qisqa bo'lishi uchun job_id -> video_url
+PENDING_AUDIO_JOBS: dict[str, str] = {}
+
+
+def create_audio_job(url: str) -> str:
+    job_id = uuid.uuid4().hex[:12]
+    PENDING_AUDIO_JOBS[job_id] = url
+    return job_id
+
+
+def _download_mp3_sync(url: str, output_template: str) -> Path:
+    ydl_opts = {
+        "format": "bestaudio/best",
+        "outtmpl": output_template,
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+        "postprocessors": [
+            {
+                "key": "FFmpegExtractAudio",
+                "preferredcodec": "mp3",
+                "preferredquality": "192",
+            }
+        ],
+    }
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        info = ydl.extract_info(url, download=True)
+        base_path = Path(ydl.prepare_filename(info)).with_suffix(".mp3")
+        if base_path.exists():
+            return base_path
+
+        # Ba'zi hollarda fayl nomi kengaytmasi farq qilishi mumkin
+        parent = Path(output_template).parent
+        prefix = Path(output_template).name
+        for file in parent.glob(f"{prefix}*"):
+            if file.suffix.lower() == ".mp3":
+                return file
+
+    raise FileNotFoundError("MP3 fayl yaratilmadi.")
+
+
+@router.callback_query(F.data.startswith("fmt_mp3:"))
+async def send_mp3_handler(callback: CallbackQuery) -> None:
+    job_id = callback.data.split(":", 1)[1]
+    url = PENDING_AUDIO_JOBS.get(job_id)
+
+    if not url:
+        await callback.answer("Havola muddati tugagan, qaytadan yuboring.", show_alert=True)
+        return
+
+    await callback.answer("MP3 tayyorlanmoqda...")
+    status_msg = await callback.message.answer("🎧 Audio (MP3) ajratilmoqda, biroz kuting...")
+
+    unique_name = f"audio_{uuid.uuid4().hex[:10]}"
+    output_template = str(TEMP_DIR / unique_name)
+    mp3_path: Path | None = None
+
+    try:
+        mp3_path = await asyncio.to_thread(_download_mp3_sync, url, output_template)
+
+        # Telegram bot uchun standart fayl hajmi cheklovi (~50 MB)
+        size_mb = mp3_path.stat().st_size / (1024 * 1024)
+        if size_mb > 50:
+            await status_msg.edit_text("❌ MP3 hajmi 50 MB dan katta, yuborib bo‘lmadi.")
+            return
+
+        audio_file = FSInputFile(path=mp3_path, filename=f"{mp3_path.stem}.mp3")
+        await callback.message.answer_audio(
+            audio=audio_file,
+            caption="🎵 Tayyor! @ucharbot777bot orqali yuklab olindi.",
+        )
+        await status_msg.delete()
+
+    except Exception as e:
+        await status_msg.edit_text(f"❌ MP3 yuborishda xatolik: {e}")
+
+    finally:
+        if mp3_path and mp3_path.exists():
+            try:
+                os.remove(mp3_path)
+            except OSError:
+                pass
+                
 
 
 if __name__ == "__main__":

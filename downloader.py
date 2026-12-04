@@ -1,4 +1,3 @@
-
 import asyncio
 import os
 import re
@@ -8,8 +7,17 @@ import yt_dlp
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DOWNLOAD_DIR = os.path.join(BASE_DIR, "downloads")
-FFMPEG_PATH = os.path.join(BASE_DIR, "ffmpeg.exe")
+FFMPEG_EXE_PATH = os.path.join(BASE_DIR, "ffmpeg.exe")
 COOKIES_PATH = "/tmp/youtube_cookies.txt"
+
+
+class YouTubeDisabledError(Exception):
+    """YouTube yuklash va qidiruv vaqtincha o'chirilganda chiqadigan xato."""
+
+
+def _is_youtube_url(url: str) -> bool:
+    lowered = (url or "").strip().lower()
+    return any(domain in lowered for domain in ("youtube.com", "youtu.be", "youtube-nocookie.com"))
 
 
 def _get_cookies_file() -> str | None:
@@ -21,18 +29,20 @@ def _get_cookies_file() -> str | None:
     return COOKIES_PATH
 
 
-def _base_opts() -> dict[str, Any]:
+def _base_opts(include_cookies: bool = False) -> dict[str, Any]:
     opts: dict[str, Any] = {
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
     }
-    if os.path.exists(FFMPEG_PATH):
+    if os.path.exists(FFMPEG_EXE_PATH):
         opts["ffmpeg_location"] = BASE_DIR
-    cookies_file = _get_cookies_file()
-    if cookies_file:
-        opts["cookiefile"] = cookies_file
+    if include_cookies:
+        cookies_file = _get_cookies_file()
+        if cookies_file:
+            opts["cookiefile"] = cookies_file
     return opts
+
 
 def _clean_title(raw_title: str) -> str:
     title = (raw_title or "Media fayl").strip()
@@ -49,55 +59,22 @@ def _find_video_file(base_path: str) -> str | None:
 
 
 def _search_audio_sync(query: str, limit: int = 30) -> list[dict[str, str]]:
-    search_query = f"ytsearch{limit}:{query}"
-    opts = _base_opts()
-    opts.update({
-        "extract_flat": True,
-        "skip_download": True,
-    })
-
-    results: list[dict[str, str]] = []
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(search_query, download=False)
-
-    entries = info.get("entries") if isinstance(info, dict) else None
-    if not entries:
-        return results
-
-    for entry in entries:
-        if not entry:
-            continue
-        vid_id = entry.get("id")
-        webpage_url = entry.get("webpage_url") or entry.get("url")
-        if webpage_url and not str(webpage_url).startswith("http"):
-            webpage_url = f"https://www.youtube.com/watch?v={vid_id or webpage_url}"
-        elif not webpage_url and vid_id:
-            webpage_url = f"https://www.youtube.com/watch?v={vid_id}"
-
-        clean_title = _clean_title(entry.get("title") or "Nomsiz audio")
-        duration = entry.get("duration")
-        dur_str = ""
-        if isinstance(duration, (int, float)) and duration > 0:
-            mins = int(duration) // 60
-            secs = int(duration) % 60
-            dur_str = f" [{mins}:{secs:02d}]"
-
-        if webpage_url:
-            results.append({
-                "title": clean_title,
-                "display_title": f"{clean_title}{dur_str}"[:65],
-                "url": str(webpage_url),
-            })
-
-    return results
+    raise YouTubeDisabledError(
+        "YouTube qidiruv va yuklab olish vaqtincha o'chirilgan. Faqat Instagram, TikTok va MP3 ishlaydi."
+    )
 
 
 def _download_video_sync(url: str) -> tuple[str, str]:
+    if _is_youtube_url(url):
+        raise YouTubeDisabledError(
+            "YouTube'dan yuklab olish vaqtincha o'chirilgan. Faqat Instagram, TikTok va MP3 ishlaydi."
+        )
+
     os.makedirs(DOWNLOAD_DIR, exist_ok=True)
     file_id = str(uuid.uuid4())
     outtmpl = os.path.join(DOWNLOAD_DIR, f"{file_id}.%(ext)s")
 
-    opts = _base_opts()
+    opts = _base_opts(include_cookies=False)
     opts.update({
         "format": "bestvideo*+bestaudio/best",
         "outtmpl": outtmpl,
@@ -125,11 +102,16 @@ def _download_video_sync(url: str) -> tuple[str, str]:
 
 
 def _download_audio_sync(url: str) -> tuple[str, str]:
+    if _is_youtube_url(url):
+        raise YouTubeDisabledError(
+            "YouTube'dan yuklab olish vaqtincha o'chirilgan. Faqat Instagram, TikTok va MP3 ishlaydi."
+        )
+
     os.makedirs(DOWNLOAD_DIR, exist_ok=True)
     file_id = str(uuid.uuid4())
     outtmpl = os.path.join(DOWNLOAD_DIR, f"{file_id}.%(ext)s")
 
-    opts = _base_opts()
+    opts = _base_opts(include_cookies=False)
     opts.update({
         "format": "bestaudio/best",
         "outtmpl": outtmpl,

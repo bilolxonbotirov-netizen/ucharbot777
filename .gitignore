@@ -1,8 +1,0 @@
-.env
-venv/
-__pycache__/
-downloads/
-bot_data.json
-ffmpeg.exe
-ffprobe.exe
-*.pyc
